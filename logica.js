@@ -33,7 +33,7 @@
   function novaEstacao(estado, nome, categoria, padraoMs) {
     return {
       id: `e${estado.proximoId++}`, nome, categoria, padraoMs,
-      estado: 'livre', fimEm: null, restanteMs: null, jogador: '', alerta: false,
+      estado: 'livre', fimEm: null, restanteMs: null, jogador: '', alerta: false, acabou: null,
     };
   }
 
@@ -73,6 +73,7 @@
     est.restanteMs = null;
     est.estado = 'uso';
     est.alerta = false;
+    est.acabou = null;
   }
 
   function pausar(est, agora) {
@@ -106,15 +107,19 @@
     est.restanteMs = null;
     est.jogador = '';
     est.alerta = false;
+    est.acabou = null;
   }
 
+  // "alerta" pisca até alguém tocar; "acabou" fica até a próxima partida.
   function liberarVencidas(estado, agora) {
     const vencidas = [];
     for (const est of estado.estacoes) {
       if (est.estado !== 'uso' || est.fimEm > agora) continue;
-      vencidas.push({ id: est.id, nome: est.nome, jogador: est.jogador });
+      const { id, nome, jogador } = est;
+      vencidas.push({ id, nome, jogador });
       encerrar(est);
       est.alerta = true;
+      est.acabou = { jogador };
     }
     return vencidas;
   }
@@ -170,6 +175,27 @@
     return estado.estacoes.find((s) => s.estado === 'livre' && aceita(s, pref)) ?? null;
   }
 
+  // Quem pode jogar agora: cada pessoa, por ordem de chegada, fica com uma vaga diferente.
+  function vagasDaFila(estado) {
+    const livres = estado.estacoes.filter((s) => s.estado === 'livre');
+    const vagas = new Map();
+    for (const pessoa of estado.fila) {
+      const pref = preferenciaValida(estado, pessoa);
+      const i = livres.findIndex((s) => aceita(s, pref));
+      if (i >= 0) vagas.set(pessoa.id, livres.splice(i, 1)[0]);
+    }
+    return vagas;
+  }
+
+  // Menor tempo até liberar uma estação que sirva, ou null se nenhum tempo estiver correndo.
+  function esperaPara(estado, pessoa, agora) {
+    const pref = preferenciaValida(estado, pessoa);
+    const tempos = estado.estacoes
+      .filter((s) => s.estado === 'uso' && aceita(s, pref))
+      .map((s) => restante(s, agora));
+    return tempos.length ? Math.min(...tempos) : null;
+  }
+
   function proximoPara(estado, est) {
     return estado.fila.find((p) => aceita(est, preferenciaValida(estado, p))) ?? null;
   }
@@ -192,7 +218,8 @@
     return !!s && texto(s.id) && texto(s.nome) && texto(s.categoria) && texto(s.jogador)
       && numero(s.padraoMs) && ESTADOS.includes(s.estado)
       && (s.estado !== 'uso' || numero(s.fimEm))
-      && (s.estado !== 'pausa' || numero(s.restanteMs));
+      && (s.estado !== 'pausa' || numero(s.restanteMs))
+      && (s.acabou == null || texto(s.acabou.jogador));
   }
 
   const pessoaValida = (p) => !!p && texto(p.id) && texto(p.nome) && texto(p.preferencia) && texto(p.obs);
@@ -209,7 +236,7 @@
     MINUTO, lerMinutos, relogio, minutosTexto,
     estadoInicial, carregar, adicionarEstacoes, removerEstacao, categorias,
     restante, situacao, iniciar, pausar, definirTempo, ajustar, reiniciar, encerrar, liberarVencidas,
-    adicionarPessoa, removerPessoa, mover, vagaPara, proximoPara, enviar, textoPreferencia,
+    adicionarPessoa, removerPessoa, mover, vagaPara, vagasDaFila, esperaPara, proximoPara, enviar, textoPreferencia,
   };
   if (typeof module !== 'undefined') module.exports = Logica;
   else raiz.Logica = Logica;

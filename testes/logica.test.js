@@ -244,3 +244,62 @@ test('aceita um painel salvo sem nenhuma estação', () => {
   e.estacoes = [];
   assert.equal(L.carregar(JSON.stringify(e)).estacoes.length, 0);
 });
+
+test('a fila distribui as vagas por ordem de chegada, sem repetir estação', () => {
+  const { e } = cenario();
+  e.estacoes.filter((s) => s.categoria === 'PS5').forEach((s) => L.iniciar(s, T0));
+  e.estacoes.filter((s) => s.categoria === 'PC').slice(1).forEach((s) => L.iniciar(s, T0));
+  const ana = L.adicionarPessoa(e, { nome: 'Ana', preferencia: 'cat:PS5' });
+  const gui = L.adicionarPessoa(e, { nome: 'Guilherme', preferencia: 'cat:PC' });
+  const leo = L.adicionarPessoa(e, { nome: 'Leo', preferencia: 'cat:PC' });
+  const bia = L.adicionarPessoa(e, { nome: 'Bia' });
+  const vagas = L.vagasDaFila(e);
+  assert.equal(vagas.has(ana.id), false);
+  assert.equal(vagas.get(gui.id).nome, 'PC #01');
+  assert.equal(vagas.has(leo.id), false);
+  assert.equal(vagas.get(bia.id).nome, 'Mesa #01');
+});
+
+test('a espera é o menor tempo entre as estações que servem', () => {
+  const { e, ps1, ps2, pc1 } = cenario();
+  const ps3 = e.estacoes[2];
+  [ps1, ps2, ps3, pc1].forEach((s) => L.iniciar(s, T0));
+  L.definirTempo(ps2, 4 * MIN, T0);
+  L.definirTempo(pc1, MIN, T0);
+  L.pausar(ps3, T0);
+  const ana = L.adicionarPessoa(e, { nome: 'Ana', preferencia: 'cat:PS5' });
+  assert.equal(L.esperaPara(e, ana, T0 + MIN), 3 * MIN);
+});
+
+test('sem nenhum tempo correndo, a espera é desconhecida', () => {
+  const { e, ps1 } = cenario();
+  L.iniciar(ps1, T0);
+  L.pausar(ps1, T0);
+  const ana = L.adicionarPessoa(e, { nome: 'Ana', preferencia: `est:${ps1.id}` });
+  assert.equal(L.esperaPara(e, ana, T0), null);
+});
+
+test('a estação lembra quem acabou até a próxima partida', () => {
+  const { e, ps1 } = cenario();
+  L.iniciar(ps1, T0, 'Bia');
+  L.liberarVencidas(e, T0 + 15 * MIN);
+  assert.deepEqual(ps1.acabou, { jogador: 'Bia' });
+  L.ajustar(ps1, MIN, T0 + 16 * MIN);
+  assert.deepEqual(ps1.acabou, { jogador: 'Bia' });
+  L.iniciar(ps1, T0 + 17 * MIN, 'Leo');
+  assert.equal(ps1.acabou, null);
+});
+
+test('encerrar antes da hora não marca como acabou', () => {
+  const { ps1 } = cenario();
+  L.iniciar(ps1, T0, 'Bia');
+  L.encerrar(ps1);
+  assert.equal(ps1.acabou, null);
+});
+
+test('abre dados salvos pela versão anterior, sem a marca de acabou', () => {
+  const { e, ps1 } = cenario();
+  L.iniciar(ps1, T0, 'Marina');
+  e.estacoes.forEach((s) => { delete s.acabou; });
+  assert.equal(L.carregar(JSON.stringify(e)).estacoes[0].jogador, 'Marina');
+});

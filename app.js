@@ -64,7 +64,10 @@
   function mudarComDesfazer(mensagem, acao) {
     const antes = JSON.stringify(estado);
     mudar(acao);
-    avisar(mensagem, () => mudar(() => { estado = L.carregar(antes); }));
+    avisar(mensagem, () => mudar(() => {
+      estado = L.carregar(antes);
+      L.liberarVencidas(estado, Date.now()); // o que acabou nesse meio-tempo já foi avisado
+    }));
   }
 
   // ---------- Aviso rápido ----------
@@ -87,6 +90,41 @@
   }
 
   avisoTexto.onclick = fecharAviso;
+
+  // O fim de tempo tem aviso próprio, para não apagar um "Desfazer" ainda útil.
+  let encerradas = [];
+  let avisoFimTimer;
+
+  function avisarFim(vencidas) {
+    encerradas.push(...vencidas.map(({ nome, jogador }) => (jogador ? `${nome} (${jogador})` : nome)));
+    const extras = encerradas.length - 3;
+    const lista = encerradas.slice(0, 3).join(', ') + (extras > 0 ? ` e mais ${extras}` : '');
+    $('aviso-fim').firstElementChild.textContent = `Tempo encerrado: ${lista}`;
+    $('aviso-fim').hidden = false;
+    clearTimeout(avisoFimTimer);
+    avisoFimTimer = setTimeout(fecharAvisoFim, 7000);
+  }
+
+  function fecharAvisoFim() {
+    clearTimeout(avisoFimTimer);
+    $('aviso-fim').hidden = true;
+    encerradas = [];
+  }
+
+  $('aviso-fim').onclick = fecharAvisoFim;
+
+  // Ao enviar ou remover, o botão da próxima pessoa surge sob o dedo: ignora o segundo toque.
+  let ignorarToquesAte = 0;
+
+  function ignorarToqueDuplo() {
+    ignorarToquesAte = performance.now() + 600;
+  }
+
+  addEventListener('click', (ev) => {
+    if (performance.now() >= ignorarToquesAte) return;
+    ev.stopPropagation();
+    ev.preventDefault();
+  }, { capture: true });
 
   // ---------- Som e tela acesa ----------
 
@@ -142,20 +180,26 @@
 
   function criarCard(id) {
     const c = {
-      nome: el('p', { className: 'nome' }),
+      nome: el('span'),
+      selo: el('b', { textContent: 'Acabou' }),
       tempo: el('p', { className: 'tempo' }),
       detalhe: el('p', { className: 'detalhe' }),
       abrir: el('button', { className: 'abrir', onclick: () => abrirEstacao(id) }),
       icone: icone('iniciar'),
     };
     c.acao = el('button', { className: 'acao', onclick: () => alternar(id) }, c.icone);
-    c.raiz = el('div', { className: 'card' }, c.nome, c.tempo, c.detalhe, c.abrir, c.acao);
+    c.raiz = el('div', { className: 'card' }, el('p', { className: 'nome' }, c.nome, c.selo), c.tempo, c.detalhe, c.abrir, c.acao);
     return c;
   }
 
   function alternar(id) {
     const est = acharEstacao(id);
     mudar(() => (est.estado === 'uso' ? L.pausar(est, Date.now()) : L.iniciar(est, Date.now())));
+  }
+
+  function textoAcabou(est) {
+    if (!est.acabou) return '';
+    return est.acabou.jogador ? ` · Acabou: ${est.acabou.jogador}` : ' · Acabou agora';
   }
 
   function pintarCard(est, agora) {
@@ -166,11 +210,15 @@
       c.icone.firstChild.setAttribute('href', est.estado === 'uso' ? '#i-pausar' : '#i-iniciar');
     }
     c.raiz.classList.toggle('alerta', est.alerta);
+    c.raiz.classList.toggle('acabou', !!est.acabou);
+    c.selo.hidden = !est.acabou;
     escrever(c.nome, est.nome);
     escrever(c.tempo, s === 'livre' ? ROTULOS.livre : L.relogio(L.restante(est, agora)));
-    escrever(c.detalhe, s === 'livre' ? `${L.minutosTexto(est.padraoMs)} min` : est.jogador || ROTULOS[s]);
+    escrever(c.detalhe, s === 'livre'
+      ? est.acabou?.jogador || `${L.minutosTexto(est.padraoMs)} min`
+      : est.jogador || ROTULOS[s]);
     rotular(c.acao, `${rotuloAcao(est)} ${est.nome}`);
-    rotular(c.abrir, `Abrir ${est.nome}: ${ROTULOS[s]}`);
+    rotular(c.abrir, `Abrir ${est.nome}: ${ROTULOS[s]}${textoAcabou(est)}`);
   }
 
   function desenharEstacoes(agora) {
@@ -209,7 +257,7 @@
     const proximo = livre ? L.proximoPara(estado, est) : null;
     $('fe-visor').dataset.s = s;
     escrever($('fe-titulo'), est.nome);
-    escrever($('fe-estado'), est.jogador ? `${ROTULOS[s]} · ${est.jogador}` : ROTULOS[s]);
+    escrever($('fe-estado'), est.jogador ? `${ROTULOS[s]} · ${est.jogador}` : ROTULOS[s] + textoAcabou(est));
     escrever($('fe-tempo'), L.relogio(resta));
     escrever($('fe-acao'), rotuloAcao(est));
     escrever($('fe-rotulo-tempo'), livre ? 'Tempo padrão desta estação (min)' : 'Tempo restante (min)');
@@ -308,15 +356,30 @@
 
   function enviar(pessoa, est) {
     let ok = false;
+    ignorarToqueDuplo();
     mudarComDesfazer(`${pessoa.nome} → ${est.nome}`, () => { ok = L.enviar(estado, pessoa.id, est.id, Date.now()); });
     if (!ok) avisar(`${est.nome} não está mais livre`);
   }
 
   function tirar(pessoa) {
+    ignorarToqueDuplo();
     mudarComDesfazer(`${pessoa.nome} saiu da fila`, () => L.removerPessoa(estado, pessoa.id));
   }
 
-  function criarLinha(pessoa, i) {
+  function textoEspera(pessoa, agora) {
+    const preferencia = L.textoPreferencia(estado, pessoa);
+    const onde = preferencia === 'Qualquer estação' ? 'Tudo ocupado' : `Esperando ${preferencia}`;
+    const ms = L.esperaPara(estado, pessoa, agora);
+    return ms === null ? `${onde}, em pausa` : `${onde}, libera em ${L.relogio(ms)}`;
+  }
+
+  function atualizarEspera(agora) {
+    const no = $('lista-fila').querySelector('.espera');
+    if (no && estado.fila.length) escrever(no, textoEspera(estado.fila[0], agora));
+  }
+
+  // Amarelo marca a primeira pessoa que pode jogar agora, mesmo que não seja a primeira da fila.
+  function criarLinha(pessoa, i, vaga, pode) {
     const primeiro = i === 0;
     const preferencia = L.textoPreferencia(estado, pessoa);
     const ordem = (nome, rotulo, destino, inativo) => el('button', {
@@ -324,32 +387,29 @@
       onclick: () => mudar(() => L.mover(estado, pessoa.id, destino)),
     }, icone(nome));
     const alca = el('span', { className: 'alca' }, icone('arrastar'));
-    const linha = el('li', { className: primeiro ? 'primeiro' : '' },
+    const linha = el('li', { className: `${primeiro ? 'primeiro' : ''} ${pode ? 'pode' : ''}`.trim() },
       alca,
       el('button', { className: 'pessoa', foco: `abrir-${pessoa.id}`, onclick: () => abrirPessoa(pessoa) },
-        ...(primeiro ? [el('small', { textContent: 'Próximo da fila' })] : []),
+        ...(primeiro || pode ? [el('small', { textContent: primeiro ? 'Próximo da fila' : 'Já pode jogar' })] : []),
         el('strong', { textContent: primeiro ? pessoa.nome : `${i + 1}. ${pessoa.nome}` }),
         el('small', { textContent: pessoa.obs ? `${preferencia} · ${pessoa.obs}` : preferencia })),
       ordem('subir', 'Subir', i - 1, primeiro),
       ordem('descer', 'Descer', i + 1, i === estado.fila.length - 1));
     alca.onpointerdown = (ev) => arrastar(ev, linha, pessoa.id);
-    if (primeiro) {
-      const vaga = L.vagaPara(estado, pessoa);
-      linha.append(el('div', { className: 'envio' },
-        el('button', {
-          className: 'mandar', disabled: !vaga,
-          textContent: vaga ? `Enviar para ${vaga.nome}` : 'Aguardando vaga',
-          onclick: () => enviar(pessoa, vaga),
-        }),
-        el('button', { className: 'tirar', textContent: 'Remover', onclick: () => tirar(pessoa) })));
-    }
+    const envio = el('div', { className: 'envio' });
+    if (vaga) envio.append(el('button', { className: 'mandar', textContent: `Enviar para ${vaga.nome}`, onclick: () => enviar(pessoa, vaga) }));
+    else if (primeiro) envio.append(el('p', { className: 'espera', textContent: textoEspera(pessoa, Date.now()) }));
+    if (primeiro || pode) envio.append(el('button', { className: 'tirar', textContent: 'Remover', onclick: () => tirar(pessoa) }));
+    if (envio.children.length) linha.append(envio);
     return linha;
   }
 
   function desenharFila() {
     if (arrastando) return;
     const foco = document.activeElement?.dataset?.foco;
-    $('lista-fila').replaceChildren(...estado.fila.map(criarLinha));
+    const vagas = L.vagasDaFila(estado);
+    const pode = estado.fila.find((p) => vagas.has(p.id));
+    $('lista-fila').replaceChildren(...estado.fila.map((p, i) => criarLinha(p, i, vagas.get(p.id), p === pode)));
     if (foco) $('lista-fila').querySelector(`[data-foco="${foco}"]`)?.focus();
     $('fila-vazia').hidden = estado.fila.length > 0;
     escrever($('aba-fila'), estado.fila.length ? `Fila (${estado.fila.length})` : 'Fila');
@@ -423,7 +483,7 @@
     if ($('fp-preferencia').selectedIndex < 0) $('fp-preferencia').value = '';
 
     const livres = pessoa ? estado.estacoes.filter((s) => s.estado === 'livre') : [];
-    const sugerida = pessoa && L.vagaPara(estado, pessoa);
+    const sugerida = pessoa && (L.vagasDaFila(estado).get(pessoa.id) ?? L.vagaPara(estado, pessoa));
     livres.sort((a, b) => (b === sugerida) - (a === sugerida));
     $('fp-enviar').hidden = !livres.length;
     $('fp-vagas').replaceChildren(...livres.map((s) => el('button', {
@@ -488,11 +548,10 @@
     if (!vencidas.length) {
       estado.estacoes.forEach((s) => { if (s.estado === 'uso') pintarCard(s, agora); });
       pintarFicha(agora);
+      atualizarEspera(agora);
       return;
     }
-    const [{ nome, jogador }] = vencidas;
-    const quem = jogador ? ` (${jogador})` : '';
-    avisar(vencidas.length === 1 ? `Tempo encerrado: ${nome}${quem}` : `Tempo encerrado em ${vencidas.length} estações`);
+    avisarFim(vencidas);
     if (estado.som) tocar();
     salvar();
     desenhar();
